@@ -8,31 +8,41 @@ HOST = "127.0.0.1"
 PORT = 5000
 
 keyword = "apollo"
-
 base_secret = generate_base_secret(keyword)
+
+username = input("Enter your name: ")
 
 client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 client.connect((HOST, PORT))
 
+print("Connected to server. Start chatting...\n")
+
 while True:
-    message = input("You: ")
+    try:
+        msg = input("You: ")
 
-    window = get_time_window()
-    session_key = generate_session_key(base_secret, window)
+        full_message = f"{username}: {msg}"
 
-    iv, encrypted = encrypt_message(session_key, message)
+        window = get_time_window()
+        session_key = generate_session_key(base_secret, window)
 
-    message_id = str(time.time())
+        iv, encrypted = encrypt_message(session_key, full_message)
 
-    mac = generate_hmac(session_key, iv, encrypted)
+        message_id = str(time.time())
 
-    packet = {
-        "id": message_id,
-        "iv": iv.hex(),
-        "ciphertext": encrypted.hex(),
-        "mac": mac.hex(),
-    }
+        mac = generate_hmac(session_key, iv, encrypted)
 
-    client.send(json.dumps(packet).encode())
+        packet = {
+            "id": message_id,
+            "iv": iv.hex(),
+            "ciphertext": encrypted.hex(),
+            "mac": mac.hex(),
+        }
+
+        client.send(json.dumps(packet).encode())
+
+    except Exception as e:
+        print(f"[ERROR] {e}")
+        break
 
 client.close()
