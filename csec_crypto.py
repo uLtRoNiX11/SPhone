@@ -59,7 +59,7 @@ if __name__ == "__main__":
 
     enc_key, mac_key = derive_keys(session_key)
 
-    message = "Yo, meet me at the usual place"
+    message = "ts is a test message"
 
     iv, encrypted = encrypt_message(enc_key, message)
     mac = generate_hmac(mac_key, iv, encrypted)
