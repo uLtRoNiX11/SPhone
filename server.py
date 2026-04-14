@@ -12,6 +12,7 @@ keyword = "apollo"
 base_secret = generate_base_secret(keyword)
 
 seen_ids = set()
+SEEN_IDS_MAX = 10000  # Cap to prevent unbounded memory growth
 
 
 def handle_client(conn, addr):
@@ -32,6 +33,11 @@ def handle_client(conn, addr):
                 print(f"[REPLAY BLOCKED] {addr}")
                 continue
 
+            # Cap seen_ids size to prevent unbounded memory growth.
+            # In production, replace with a time-based expiry (TTL) store.
+            if len(seen_ids) >= SEEN_IDS_MAX:
+                seen_ids.clear()
+
             seen_ids.add(message_id)
 
             iv = bytes.fromhex(packet["iv"])
@@ -48,12 +54,15 @@ def handle_client(conn, addr):
                 try:
                     session_key = generate_session_key(base_secret, w)
 
-                    expected_mac = generate_hmac(session_key, iv, ciphertext)
+                    # --- KEY SEPARATION ---
+                    enc_key, mac_key = derive_keys(session_key)
+
+                    expected_mac = generate_hmac(mac_key, iv, ciphertext)
 
                     if not hmac.compare_digest(expected_mac, received_mac):
                         continue
 
-                    message = decrypt_message(session_key, iv, ciphertext)
+                    message = decrypt_message(enc_key, iv, ciphertext)
                     break
 
                 except:

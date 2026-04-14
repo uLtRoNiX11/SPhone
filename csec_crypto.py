@@ -12,7 +12,7 @@ def generate_base_secret(keyword: str) -> bytes:
     return hashlib.sha256(keyword.encode()).digest()
 
 
-def get_time_window(interval=8):
+def get_time_window(interval=600):  # 600 seconds = 10 minutes (use 8 for testing)
     return int(time.time()) // interval
 
 
@@ -21,24 +21,31 @@ def generate_session_key(base_secret: bytes, window: int) -> bytes:
     return hmac.new(base_secret, message, hashlib.sha256).digest()
 
 
-def generate_hmac(session_key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
+# --- KEY SEPARATION ---
+# Using the same key for both encryption and MAC is a known cryptographic weakness.
+# We derive two separate keys from the session key — one for AES, one for HMAC.
+def derive_keys(session_key: bytes) -> tuple[bytes, bytes]:
+    enc_key = hmac.new(session_key, b"encryption", hashlib.sha256).digest()
+    mac_key = hmac.new(session_key, b"authentication", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def generate_hmac(mac_key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
     data = iv + ciphertext
-    return hmac.new(session_key, data, hashlib.sha256).digest()
+    return hmac.new(mac_key, data, hashlib.sha256).digest()
 
 
 # --- AES ENCRYPTION ---
-def encrypt_message(session_key: bytes, plaintext: str):
-    cipher = AES.new(session_key, AES.MODE_CBC)
+def encrypt_message(enc_key: bytes, plaintext: str):
+    cipher = AES.new(enc_key, AES.MODE_CBC)
     ciphertext = cipher.encrypt(pad(plaintext.encode(), AES.block_size))
-
     return cipher.iv, ciphertext
 
 
 # --- AES DECRYPTION ---
-def decrypt_message(session_key: bytes, iv: bytes, ciphertext: bytes):
-    cipher = AES.new(session_key, AES.MODE_CBC, iv=iv)
+def decrypt_message(enc_key: bytes, iv: bytes, ciphertext: bytes):
+    cipher = AES.new(enc_key, AES.MODE_CBC, iv=iv)
     plaintext = unpad(cipher.decrypt(ciphertext), AES.block_size)
-
     return plaintext.decode()
 
 
@@ -50,11 +57,15 @@ if __name__ == "__main__":
     window = get_time_window()
     session_key = generate_session_key(base_secret, window)
 
+    enc_key, mac_key = derive_keys(session_key)
+
     message = "Yo, meet me at the usual place"
 
-    iv, encrypted = encrypt_message(session_key, message)
-    decrypted = decrypt_message(session_key, iv, encrypted)
+    iv, encrypted = encrypt_message(enc_key, message)
+    mac = generate_hmac(mac_key, iv, encrypted)
+    decrypted = decrypt_message(enc_key, iv, encrypted)
 
-    print("Original:", message)
-    print("Encrypted:", encrypted.hex())
-    print("Decrypted:", decrypted)
+    print("Original  :", message)
+    print("Encrypted :", encrypted.hex())
+    print("MAC       :", mac.hex())
+    print("Decrypted :", decrypted)

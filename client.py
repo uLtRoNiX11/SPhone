@@ -26,11 +26,14 @@ while True:
         window = get_time_window()
         session_key = generate_session_key(base_secret, window)
 
-        iv, encrypted = encrypt_message(session_key, full_message)
+        # --- KEY SEPARATION ---
+        enc_key, mac_key = derive_keys(session_key)
+
+        iv, encrypted = encrypt_message(enc_key, full_message)
 
         message_id = str(time.time())
 
-        mac = generate_hmac(session_key, iv, encrypted)
+        mac = generate_hmac(mac_key, iv, encrypted)
 
         packet = {
             "id": message_id,
