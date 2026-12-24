@@ -194,21 +194,10 @@ class CsemBleServerCallbacks : public BLEServerCallbacks {
     bleMtu = 23;
     Serial.println("[BLE] Client connected");
   }
-  void onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) override {
-    bleConnected = true;
-    bleMtu = 23;
-    Serial.println("[BLE] Client connected");
-  }
   void onDisconnect(BLEServer* pServer) override {
     bleConnected = false;
     bleMtu = 23;
     Serial.println("[BLE] Client disconnected");
-  }
-  void onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) override {
-    if (param && param->mtu.mtu >= 23) {
-      bleMtu = param->mtu.mtu;
-      Serial.printf("[BLE] MTU negotiated: %u bytes\n", bleMtu);
-    }
   }
 };
 
