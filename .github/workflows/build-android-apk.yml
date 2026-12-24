@@ -38,14 +38,38 @@ jobs:
       - name: Generate Android scaffolding & fetch packages
         run: |
           mkdir -p /tmp/csem_backup
-          cp -r pubspec.yaml lib android/app/src/main/res/xml/device_filter.xml /tmp/csem_backup/
+          cp -r pubspec.yaml lib assets android/app/src/main/res/xml/device_filter.xml /tmp/csem_backup/
           flutter create --platforms=android --org org.sphone --project-name csem_android .
           cp -f /tmp/csem_backup/pubspec.yaml ./pubspec.yaml
           cp -rf /tmp/csem_backup/lib/* ./lib/
+          mkdir -p assets
+          cp -rf /tmp/csem_backup/assets/* ./assets/
           mkdir -p android/app/src/main/res/xml
           cp -f /tmp/csem_backup/device_filter.xml android/app/src/main/res/xml/device_filter.xml
           rm -f test/widget_test.dart
           flutter pub get
+
+      - name: Generate minimalist black 'csem.' launcher icons
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+
+          src = Image.open("assets/icon/csem_icon.png").convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, sz in sizes.items():
+              out_dir = Path("android/app/src/main/res") / folder
+              out_dir.mkdir(parents=True, exist_ok=True)
+              src.resize((sz, sz), Image.LANCZOS).save(out_dir / "ic_launcher.png")
+              print(f"Generated {out_dir / 'ic_launcher.png'} ({sz}x{sz})")
+          PY
 
       - name: Ensure AGP 8 namespace compatibility for older plugins
         run: |
@@ -53,7 +77,6 @@ jobs:
           from pathlib import Path
           import glob, re
 
-          # Directly patch any pub-cache plugin missing AGP 8 namespace using its own manifest package
           for p in glob.glob("/home/runner/.pub-cache/hosted/pub.dev/*/android/build.gradle"):
               gp = Path(p)
               gtxt = gp.read_text()
@@ -77,10 +100,9 @@ jobs:
                   )
                   gp.write_text(gtxt)
                   print(f"Patched {gp} with namespace={pkg}")
-          print("AGP 8 namespace check complete")
           PY
 
-      - name: Configure USB-OTG device filter & app label
+      - name: Configure manifest permissions, USB-OTG filter & app label
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -89,7 +111,6 @@ jobs:
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           txt = manifest_path.read_text()
 
-          # Add Wi-Fi SoftAP, BLE (Android 12+ & legacy) & USB host permissions
           perms = [
               '<uses-permission android:name="android.permission.INTERNET" />',
               '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
@@ -104,10 +125,8 @@ jobs:
           if inject:
               txt = txt.replace("<application", f"{inject}\n    <application", 1)
 
-          # Update launcher label to CSEM
-          txt = re.sub(r'android:label="[^"]*"', 'android:label="CSEM"', txt, count=1)
+          txt = re.sub(r'android:label="[^"]*"', 'android:label="csem."', txt, count=1)
 
-          # Attach USB_DEVICE_ATTACHED intent filter + device_filter.xml
           if "USB_DEVICE_ATTACHED" not in txt:
               usb_block = """
             <intent-filter>
@@ -137,20 +156,16 @@ jobs:
           name: csem-android-mvp-apk
           path: csem-android-mvp.apk
 
-      - name: Publish APK to GitHub Release (csem-mvp-v0.3.0)
+      - name: Publish APK to GitHub Release (csem-mvp-v0.4.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: csem-mvp-v0.3.0
-          name: CSEM Android Companion MVP v0.3.0 (BLE + Wi-Fi + USB-OTG)
+          tag_name: csem-mvp-v0.4.0
+          name: csem. Android Companion v0.4.0 (Black Theme, Geist Mono, Contacts & Image Viewer)
           body: |
-            Tri-mode Android companion APK for the **CSEM 4-Way Off-Grid LoRa Bridge**:
-            - **BLE (`CSEM-LoRa-BLE`)** — low-power pocket link via Nordic UART Service (MTU up to 247B)
-            - **Wi-Fi Bridge (`CSEM-LoRa-Bridge` / `192.168.4.1:4330`)** — high-speed WebP image & text link
-            - **USB-OTG** — wired serial fallback
-
-            ### Range Architecture Note
-            - Phone ↔ ESP32-S3 hop: **BLE (~10–50m)** or **Wi-Fi AP (~30–100m)**.
-            - **Kilometer-scale range (1–15 km)** is provided by **433 MHz LoRa (SX1278 Ra-02)** between two ESP32-S3 + Ra-02 radios (one with each person).
-
-            Key fingerprint verification: paste the 64-hex key from CM5 (`cat ~/.csem_key`) → verify **`F50E636C`**.
+            Major design & feature update for **`csem.`** matching the CM5 Linux app:
+            - **Minimalist Black Monochrome Theme** (`#000000` / `#FFFFFF`) with bundled **`Geist Mono`** font
+            - **New Minimalist App Icon:** pure black background with white **`csem.`** in `Geist Mono Bold`
+            - **Multi-Device Contacts List:** add multiple devices (each with its own 32-byte ChaCha20-Poly1305 key, fingerprint, and generate-key button); auto-migrates your existing key!
+            - **Full-Screen Image Viewer:** tap any image bubble to open full-screen with pinch-to-zoom (`1x`–`5x`)
+            - Keeps **BLE (`CSEM-LoRa-BLE`)**, **Wi-Fi Bridge (`CSEM-LoRa-Bridge`)**, and **USB-OTG** tri-mode support.
           files: csem-android-mvp.apk

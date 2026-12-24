@@ -1,10 +1,12 @@
-// Tri-mode transport for CSEM Android Companion App:
+// Multi-contact tri-mode transport for csem. Android Companion App:
 //   1. Wi-Fi Bridge (default): TCP socket to ESP32-S3 SoftAP (192.168.4.1:4330)
-//   2. BLE NUS: Nordic UART Service to ESP32-S3 ("CSEM-LoRa-BLE") — low-power pocket link!
+//   2. BLE NUS: Nordic UART Service to ESP32-S3 ("CSEM-LoRa-BLE")
 //   3. USB-OTG Serial: wired fallback to ESP32-S3 @ 115200 8N1
 //
-// All 3 modes carry the exact same binary frame: [0xAA, 0x55, len, ...payload...]
-// encrypted end-to-end with ChaCha20-Poly1305 AEAD.
+// Features:
+//   - Contact list with per-contact 32-byte ChaCha20-Poly1305 keys (auto-migrates v0.3 key)
+//   - Multi-key incoming decryption (routes packets cleanly to the right contact)
+//   - Stop-and-Wait ARQ, adaptive WebP compression & duplicate deduplication
 
 import 'dart:async';
 import 'dart:convert';
@@ -23,7 +25,9 @@ import 'package:usb_serial/usb_serial.dart';
 import 'lora_core.dart';
 
 const String _prefKeyHex = 'csem_psk_hex';
-const String _prefMode = 'csem_transport_mode'; // "wifi" | "ble" | "usb"
+const String _prefContacts = 'csem_contacts_v1';
+const String _prefActiveContact = 'csem_active_contact_id';
+const String _prefMode = 'csem_transport_mode';
 const String _prefHost = 'csem_bridge_host';
 const String _prefPort = 'csem_bridge_port';
 
@@ -31,11 +35,10 @@ const String defaultBridgeHost = '192.168.4.1';
 const int defaultBridgePort = 4330;
 const int _uartBaud = 115200;
 
-// Nordic UART Service (NUS) UUIDs matching csem_bridge.ino
 const String bleDeviceName = 'CSEM-LoRa-BLE';
 final Guid nusServiceUuid = Guid('6E400001-B5A3-F393-E0A9-E50E24DCCA9E');
-final Guid nusRxCharUuid = Guid('6E400002-B5A3-F393-E0A9-E50E24DCCA9E'); // Phone -> ESP32
-final Guid nusTxCharUuid = Guid('6E400003-B5A3-F393-E0A9-E50E24DCCA9E'); // ESP32 -> Phone
+final Guid nusRxCharUuid = Guid('6E400002-B5A3-F393-E0A9-E50E24DCCA9E');
+final Guid nusTxCharUuid = Guid('6E400003-B5A3-F393-E0A9-E50E24DCCA9E');
 
 const Duration _frameTimeout = Duration(milliseconds: 1500);
 const Duration _ackTimeout = Duration(milliseconds: 4500);
@@ -45,8 +48,41 @@ enum LinkMode { wifi, ble, usb }
 
 enum MsgStatus { sending, sent, failed, received }
 
+class Contact {
+  final int id;
+  final String name;
+  final String pskHex;
+  final String fingerprint;
+  final String note;
+
+  const Contact({
+    required this.id,
+    required this.name,
+    required this.pskHex,
+    required this.fingerprint,
+    this.note = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'pskHex': pskHex,
+        'fingerprint': fingerprint,
+        'note': note,
+      };
+
+  factory Contact.fromJson(Map<String, dynamic> m) => Contact(
+        id: m['id'] as int,
+        name: m['name'] as String,
+        pskHex: m['pskHex'] as String,
+        fingerprint: m['fingerprint'] as String,
+        note: (m['note'] as String?) ?? '',
+      );
+}
+
 class ChatMessage {
   final int id;
+  final int contactId;
   final int msgId;
   final bool isOut;
   final bool isImage;
@@ -58,6 +94,7 @@ class ChatMessage {
 
   ChatMessage({
     required this.id,
+    required this.contactId,
     required this.msgId,
     required this.isOut,
     required this.isImage,
@@ -70,16 +107,20 @@ class ChatMessage {
 }
 
 class _Reassembly {
+  final int contactId;
   final int pktType;
   final int total;
   final Map<int, Uint8List> chunks = {};
-  _Reassembly(this.pktType, this.total);
+  _Reassembly(this.contactId, this.pktType, this.total);
 }
 
 enum _ParseState { sync1, sync2, len, payload }
 
 class CsemTransport extends ChangeNotifier {
-  CsemCodec? codec;
+  final List<Contact> contacts = [];
+  final Map<int, CsemCodec> _codecs = {};
+  Contact? activeContact;
+
   LinkMode mode = LinkMode.wifi;
   String bridgeHost = defaultBridgeHost;
   int bridgePort = defaultBridgePort;
@@ -96,7 +137,7 @@ class CsemTransport extends ChangeNotifier {
   bool connected = false;
   String statusDetail = 'Disconnected';
 
-  final List<ChatMessage> messages = [];
+  final List<ChatMessage> allMessages = [];
   int txPackets = 0;
   int rxPackets = 0;
   int acksReceived = 0;
@@ -104,6 +145,7 @@ class CsemTransport extends ChangeNotifier {
   int badTagCount = 0;
 
   int _localId = 1;
+  int _nextContactId = 1;
   int _nextMsgId = Random.secure().nextInt(0xFFFF);
 
   _ParseState _state = _ParseState.sync1;
@@ -112,17 +154,71 @@ class CsemTransport extends ChangeNotifier {
   DateTime _lastByte = DateTime.now();
 
   final Map<String, Completer<int>> _ackWaiters = {};
-  final Map<int, _Reassembly> _reassembly = {};
-  final Map<int, Set<int>> _seenChunks = {};
+  final Map<String, _Reassembly> _reassembly = {};
+  final Map<String, Set<int>> _seenChunks = {};
 
-  String get fingerprint => codec?.fingerprint ?? 'NO KEY';
+  CsemCodec? get codec =>
+      activeContact == null ? null : _codecs[activeContact!.id];
+
+  String get fingerprint => activeContact?.fingerprint ?? 'no key';
+
+  List<ChatMessage> get messages {
+    final cid = activeContact?.id;
+    if (cid == null) return const [];
+    return allMessages.where((m) => m.contactId == cid).toList();
+  }
+
+  String lastPreviewFor(int contactId) {
+    for (var i = allMessages.length - 1; i >= 0; i--) {
+      final m = allMessages[i];
+      if (m.contactId == contactId) {
+        return m.isImage ? '[image] ${m.body}' : m.body;
+      }
+    }
+    return 'no messages yet';
+  }
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedKey = prefs.getString(_prefKeyHex);
-    if (savedKey != null && savedKey.length == 64) {
-      codec = CsemCodec(CsemCodec.keyFromHex(savedKey));
+    final rawContacts = prefs.getString(_prefContacts);
+    if (rawContacts != null && rawContacts.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawContacts) as List<dynamic>;
+        for (final item in decoded) {
+          final c = Contact.fromJson(item as Map<String, dynamic>);
+          contacts.add(c);
+          _codecs[c.id] = CsemCodec(CsemCodec.keyFromHex(c.pskHex));
+          if (c.id >= _nextContactId) _nextContactId = c.id + 1;
+        }
+      } catch (_) {}
     }
+
+    // Auto-migrate legacy single key from v0.1–v0.3
+    if (contacts.isEmpty) {
+      final legacyHex = prefs.getString(_prefKeyHex);
+      if (legacyHex != null && legacyHex.length == 64) {
+        final k = CsemCodec.keyFromHex(legacyHex);
+        final c = Contact(
+          id: _nextContactId++,
+          name: 'cm5',
+          pskHex: CsemCodec.keyToHex(k),
+          fingerprint: CSEMCodecFp(k),
+          note: 'primary device',
+        );
+        contacts.add(c);
+        _codecs[c.id] = CsemCodec(k);
+        await _persistContacts();
+      }
+    }
+
+    final savedActive = prefs.getInt(_prefActiveContact);
+    if (contacts.isNotEmpty) {
+      activeContact = contacts.firstWhere(
+        (c) => c.id == savedActive,
+        orElse: () => contacts.first,
+      );
+    }
+
     final savedMode = prefs.getString(_prefMode);
     if (savedMode == 'ble') {
       mode = LinkMode.ble;
@@ -136,11 +232,81 @@ class CsemTransport extends ChangeNotifier {
     await connect();
   }
 
-  Future<void> saveKeyHex(String hex) async {
-    final key = CsemCodec.keyFromHex(hex);
-    codec = CsemCodec(key);
+  String CSEMCodecFp(Uint8List k) => CsemCodec(k).fingerprint;
+
+  Future<void> _persistContacts() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefKeyHex, CsemCodec.keyToHex(key));
+    await prefs.setString(
+      _prefContacts,
+      jsonEncode(contacts.map((c) => c.toJson()).toList()),
+    );
+    if (activeContact != null) {
+      await prefs.setInt(_prefActiveContact, activeContact!.id);
+    }
+  }
+
+  Future<Contact> addContact({
+    required String name,
+    required String pskHex,
+    String note = '',
+  }) async {
+    final key = CsemCodec.keyFromHex(pskHex);
+    final fp = CsemCodec(key).fingerprint;
+    final c = Contact(
+      id: _nextContactId++,
+      name: name.trim().isEmpty ? 'peer ${_nextContactId - 1}' : name.trim(),
+      pskHex: CsemCodec.keyToHex(key),
+      fingerprint: fp,
+      note: note.trim(),
+    );
+    contacts.add(c);
+    _codecs[c.id] = CsemCodec(key);
+    activeContact = c;
+    await _persistContacts();
+    notifyListeners();
+    return c;
+  }
+
+  Future<void> selectContact(int id) async {
+    final found = contacts.where((c) => c.id == id);
+    if (found.isEmpty) return;
+    activeContact = found.first;
+    await _persistContacts();
+    notifyListeners();
+  }
+
+  Future<void> deleteContact(int id) async {
+    if (contacts.length <= 1) return;
+    contacts.removeWhere((c) => c.id == id);
+    _codecs.remove(id);
+    allMessages.removeWhere((m) => m.contactId == id);
+    if (activeContact?.id == id && contacts.isNotEmpty) {
+      activeContact = contacts.first;
+    }
+    await _persistContacts();
+    notifyListeners();
+  }
+
+  Future<void> updateActiveKeyHex(String hex) async {
+    final key = CsemCodec.keyFromHex(hex);
+    final c = CsemCodec(key);
+    if (activeContact == null) {
+      await addContact(name: 'cm5', pskHex: CsemCodec.keyToHex(key));
+      return;
+    }
+    final old = activeContact!;
+    final updated = Contact(
+      id: old.id,
+      name: old.name,
+      pskHex: CsemCodec.keyToHex(key),
+      fingerprint: c.fingerprint,
+      note: old.note,
+    );
+    final idx = contacts.indexWhere((x) => x.id == old.id);
+    if (idx >= 0) contacts[idx] = updated;
+    _codecs[old.id] = c;
+    activeContact = updated;
+    await _persistContacts();
     notifyListeners();
   }
 
@@ -175,7 +341,7 @@ class CsemTransport extends ChangeNotifier {
 
   Future<bool> connectWifiBridge() async {
     await disconnect();
-    statusDetail = 'Connecting to $bridgeHost:$bridgePort…';
+    statusDetail = 'connecting $bridgeHost:$bridgePort…';
     notifyListeners();
     try {
       final sock = await Socket.connect(
@@ -189,22 +355,22 @@ class CsemTransport extends ChangeNotifier {
       _sub = sock.listen(
         _onIncomingBytes,
         onError: (e) {
-          statusDetail = 'Wi-Fi error: $e';
+          statusDetail = 'wifi error: $e';
           connected = false;
           notifyListeners();
         },
         onDone: () {
-          statusDetail = 'Wi-Fi bridge disconnected';
+          statusDetail = 'wifi bridge disconnected';
           connected = false;
           notifyListeners();
         },
       );
       connected = true;
-      statusDetail = 'Wi-Fi $bridgeHost:$bridgePort';
+      statusDetail = 'wifi $bridgeHost:$bridgePort';
       notifyListeners();
       return true;
     } catch (_) {
-      statusDetail = 'Join Wi-Fi "CSEM-LoRa-Bridge" ($bridgeHost:$bridgePort)';
+      statusDetail = 'join "CSEM-LoRa-Bridge" ($bridgeHost:$bridgePort)';
       connected = false;
       notifyListeners();
       return false;
@@ -213,7 +379,7 @@ class CsemTransport extends ChangeNotifier {
 
   Future<bool> connectBleBridge() async {
     await disconnect();
-    statusDetail = 'Requesting Bluetooth permissions…';
+    statusDetail = 'requesting bluetooth…';
     notifyListeners();
 
     if (Platform.isAndroid) {
@@ -226,7 +392,7 @@ class CsemTransport extends ChangeNotifier {
           (perms[Permission.locationWhenInUse]?.isGranted ?? false);
       final connOk = perms[Permission.bluetoothConnect]?.isGranted ?? true;
       if (!scanOk && !connOk) {
-        statusDetail = 'Bluetooth permission denied';
+        statusDetail = 'bluetooth permission denied';
         notifyListeners();
         return false;
       }
@@ -235,12 +401,12 @@ class CsemTransport extends ChangeNotifier {
     try {
       final state = await FlutterBluePlus.adapterState.first;
       if (state != BluetoothAdapterState.on) {
-        statusDetail = 'Turn on Bluetooth first';
+        statusDetail = 'turn on bluetooth';
         notifyListeners();
         return false;
       }
 
-      statusDetail = 'Scanning for $bleDeviceName…';
+      statusDetail = 'scanning for $bleDeviceName…';
       notifyListeners();
 
       BluetoothDevice? found;
@@ -269,13 +435,13 @@ class CsemTransport extends ChangeNotifier {
       await scanSub.cancel();
 
       if (found == null) {
-        statusDetail = '$bleDeviceName not found nearby';
+        statusDetail = '$bleDeviceName not found';
         notifyListeners();
         return false;
       }
 
       final dev = found!;
-      statusDetail = 'Connecting to $bleDeviceName…';
+      statusDetail = 'connecting $bleDeviceName…';
       notifyListeners();
       await dev.connect(timeout: const Duration(seconds: 10));
       _bleDevice = dev;
@@ -283,7 +449,7 @@ class CsemTransport extends ChangeNotifier {
       _bleConnSub = dev.connectionState.listen((s) {
         if (s == BluetoothConnectionState.disconnected) {
           connected = false;
-          statusDetail = 'BLE disconnected';
+          statusDetail = 'ble disconnected';
           notifyListeners();
         }
       });
@@ -311,7 +477,7 @@ class CsemTransport extends ChangeNotifier {
 
       if (rx == null || tx == null) {
         await dev.disconnect();
-        statusDetail = 'NUS service missing on device';
+        statusDetail = 'nus service missing';
         notifyListeners();
         return false;
       }
@@ -326,11 +492,11 @@ class CsemTransport extends ChangeNotifier {
       });
 
       connected = true;
-      statusDetail = 'BLE $bleDeviceName (MTU ${_bleChunkSize + 3})';
+      statusDetail = 'ble $bleDeviceName (mtu ${_bleChunkSize + 3})';
       notifyListeners();
       return true;
     } catch (e) {
-      statusDetail = 'BLE error: $e';
+      statusDetail = 'ble error: $e';
       connected = false;
       notifyListeners();
       return false;
@@ -341,7 +507,7 @@ class CsemTransport extends ChangeNotifier {
     await disconnect();
     final devices = await UsbSerial.listDevices();
     if (devices.isEmpty) {
-      statusDetail = 'No ESP32-S3 USB-OTG device found';
+      statusDetail = 'no usb-otg radio found';
       notifyListeners();
       return false;
     }
@@ -349,7 +515,7 @@ class CsemTransport extends ChangeNotifier {
     final dev = devices.first;
     final port = await dev.create();
     if (port == null || !(await port.open())) {
-      statusDetail = 'Failed to open USB serial port';
+      statusDetail = 'failed to open usb port';
       notifyListeners();
       return false;
     }
@@ -368,19 +534,19 @@ class CsemTransport extends ChangeNotifier {
     _sub = port.inputStream?.listen(
       _onIncomingBytes,
       onError: (e) {
-        statusDetail = 'USB error: $e';
+        statusDetail = 'usb error: $e';
         connected = false;
         notifyListeners();
       },
       onDone: () {
-        statusDetail = 'USB disconnected';
+        statusDetail = 'usb disconnected';
         connected = false;
         notifyListeners();
       },
     );
 
     connected = true;
-    statusDetail = 'USB ${dev.productName ?? 'ESP32-S3'} @ $_uartBaud';
+    statusDetail = 'usb ${dev.productName ?? 'esp32-s3'} @ $_uartBaud';
     notifyListeners();
     return true;
   }
@@ -457,19 +623,43 @@ class CsemTransport extends ChangeNotifier {
   }
 
   Future<void> _handleRawPacket(Uint8List raw) async {
-    final c = codec;
-    if (c == null) return;
-    final pkt = await c.decodePacket(raw);
+    int? matchedId;
+    DecodedPacket? pkt;
+
+    // Try active contact first
+    if (activeContact != null) {
+      final ac = _codecs[activeContact!.id];
+      if (ac != null) {
+        final d = await ac.decodePacket(raw);
+        if (d != null) {
+          matchedId = activeContact!.id;
+          pkt = d;
+        }
+      }
+    }
     if (pkt == null) {
+      for (final entry in _codecs.entries) {
+        if (entry.key == activeContact?.id) continue;
+        final d = await entry.value.decodePacket(raw);
+        if (d != null) {
+          matchedId = entry.key;
+          pkt = d;
+          break;
+        }
+      }
+    }
+
+    if (pkt == null || matchedId == null) {
       badTagCount++;
       notifyListeners();
       return;
     }
 
     rxPackets++;
+    final c = _codecs[matchedId]!;
     if (pkt.pktType == pktAck || pkt.pktType == pktNack) {
       if (pkt.pktType == pktAck) acksReceived++;
-      final k = '${pkt.msgId}:${pkt.chunkIdx}';
+      final k = '$matchedId:${pkt.msgId}:${pkt.chunkIdx}';
       final waiter = _ackWaiters.remove(k);
       if (waiter != null && !waiter.isCompleted) {
         waiter.complete(pkt.pktType);
@@ -481,13 +671,14 @@ class CsemTransport extends ChangeNotifier {
     final ack = await c.encodeAck(pkt.msgId, pkt.chunkIdx);
     await _writeFrame(ack);
 
-    final seen = _seenChunks.putIfAbsent(pkt.msgId, () => <int>{});
+    final rkey = '$matchedId:${pkt.msgId}';
+    final seen = _seenChunks.putIfAbsent(rkey, () => <int>{});
     if (seen.contains(pkt.chunkIdx)) return;
     seen.add(pkt.chunkIdx);
 
     final r = _reassembly.putIfAbsent(
-      pkt.msgId,
-      () => _Reassembly(pkt.pktType, pkt.totalChunks),
+      rkey,
+      () => _Reassembly(matchedId!, pkt!.pktType, pkt.totalChunks),
     );
     r.chunks[pkt.chunkIdx] = pkt.data;
     if (r.chunks.length < r.total) return;
@@ -497,11 +688,12 @@ class CsemTransport extends ChangeNotifier {
       out.add(r.chunks[i]!);
     }
     final full = out.toBytes();
-    _reassembly.remove(pkt.msgId);
+    _reassembly.remove(rkey);
 
     if (r.pktType == pktDataText) {
-      messages.add(ChatMessage(
+      allMessages.add(ChatMessage(
         id: _localId++,
+        contactId: matchedId,
         msgId: pkt.msgId,
         isOut: false,
         isImage: false,
@@ -513,12 +705,13 @@ class CsemTransport extends ChangeNotifier {
       final f = File(
           '${dir.path}/csem_rx_${DateTime.now().millisecondsSinceEpoch}.webp');
       await f.writeAsBytes(full);
-      messages.add(ChatMessage(
+      allMessages.add(ChatMessage(
         id: _localId++,
+        contactId: matchedId,
         msgId: pkt.msgId,
         isOut: false,
         isImage: true,
-        body: 'WebP image · ${(full.length / 1024).toStringAsFixed(1)} KB',
+        body: 'webp · ${(full.length / 1024).toStringAsFixed(1)} kb',
         imagePath: f.path,
         status: MsgStatus.received,
       ));
@@ -559,7 +752,7 @@ class CsemTransport extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      statusDetail = 'Send error: $e';
+      statusDetail = 'send error: $e';
       connected = false;
       notifyListeners();
       return false;
@@ -573,16 +766,16 @@ class CsemTransport extends ChangeNotifier {
     int total,
     Uint8List data,
   ) async {
-    final c = codec;
+    final c = _codecs[msg.contactId];
     if (c == null) return false;
-    final key = '${msg.msgId}:$idx';
+    final key = '${msg.contactId}:${msg.msgId}:$idx';
 
     for (var attempt = 1; attempt <= _maxRetries; attempt++) {
       final waiter = Completer<int>();
       _ackWaiters[key] = waiter;
       msg.progress = total > 1 ? '${idx + 1}/$total' : '';
       if (attempt > 1) {
-        msg.progress = '${msg.progress} · retry ${attempt - 1}'.trim();
+        msg.progress = '${msg.progress} · r${attempt - 1}'.trim();
       }
       notifyListeners();
 
@@ -617,21 +810,23 @@ class CsemTransport extends ChangeNotifier {
   Future<void> sendText(String raw) async {
     final text = raw.trim();
     if (text.isEmpty) return;
+    final cid = activeContact?.id ?? 0;
     final msgId = _nextMsgId = (_nextMsgId + 1) & 0xFFFF;
     final msg = ChatMessage(
       id: _localId++,
+      contactId: cid,
       msgId: msgId,
       isOut: true,
       isImage: false,
       body: text,
       status: MsgStatus.sending,
     );
-    messages.add(msg);
+    allMessages.add(msg);
     notifyListeners();
 
     if (!connected || codec == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'Offline';
+      msg.progress = codec == null ? 'no key' : 'offline';
       notifyListeners();
       return;
     }
@@ -640,7 +835,7 @@ class CsemTransport extends ChangeNotifier {
     for (var i = 0; i < chunks.length; i++) {
       if (!await _sendChunk(msg, pktDataText, i, chunks.length, chunks[i])) {
         msg.status = MsgStatus.failed;
-        msg.progress = 'No ACK';
+        msg.progress = 'no ack';
         notifyListeners();
         return;
       }
@@ -675,23 +870,25 @@ class CsemTransport extends ChangeNotifier {
     await local.writeAsBytes(webp);
 
     final chunks = chunkBytes(webp);
+    final cid = activeContact?.id ?? 0;
     final msgId = _nextMsgId = (_nextMsgId + 1) & 0xFFFF;
     final msg = ChatMessage(
       id: _localId++,
+      contactId: cid,
       msgId: msgId,
       isOut: true,
       isImage: true,
-      body: 'WebP · Q$qUsed · ${(webp.length / 1024).toStringAsFixed(1)} KB',
+      body: 'webp · q$qUsed · ${(webp.length / 1024).toStringAsFixed(1)} kb',
       imagePath: local.path,
       status: MsgStatus.sending,
       progress: '0/${chunks.length}',
     );
-    messages.add(msg);
+    allMessages.add(msg);
     notifyListeners();
 
     if (!connected || codec == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'Offline';
+      msg.progress = codec == null ? 'no key' : 'offline';
       notifyListeners();
       return;
     }
@@ -699,7 +896,7 @@ class CsemTransport extends ChangeNotifier {
     for (var i = 0; i < chunks.length; i++) {
       if (!await _sendChunk(msg, pktDataImg, i, chunks.length, chunks[i])) {
         msg.status = MsgStatus.failed;
-        msg.progress = 'chunk ${i + 1}/${chunks.length}';
+        msg.progress = 'c${i + 1}/${chunks.length}';
         notifyListeners();
         return;
       }
@@ -711,15 +908,15 @@ class CsemTransport extends ChangeNotifier {
 
   Future<void> retryMessage(ChatMessage msg) async {
     if (!msg.isOut) return;
-    if (!connected || codec == null) {
+    if (!connected || _codecs[msg.contactId] == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'Offline';
+      msg.progress = _codecs[msg.contactId] == null ? 'no key' : 'offline';
       notifyListeners();
       return;
     }
 
     msg.status = MsgStatus.sending;
-    msg.progress = 'retrying';
+    msg.progress = 'retry';
     notifyListeners();
 
     Uint8List data;
@@ -732,7 +929,7 @@ class CsemTransport extends ChangeNotifier {
       pktType = pktDataImg;
     } else {
       msg.status = MsgStatus.failed;
-      msg.progress = 'Missing file';
+      msg.progress = 'missing';
       notifyListeners();
       return;
     }
@@ -741,7 +938,7 @@ class CsemTransport extends ChangeNotifier {
     for (var i = 0; i < chunks.length; i++) {
       if (!await _sendChunk(msg, pktType, i, chunks.length, chunks[i])) {
         msg.status = MsgStatus.failed;
-        msg.progress = 'No ACK';
+        msg.progress = 'no ack';
         notifyListeners();
         return;
       }
@@ -752,7 +949,9 @@ class CsemTransport extends ChangeNotifier {
   }
 
   void clearHistory() {
-    messages.clear();
+    final cid = activeContact?.id;
+    if (cid == null) return;
+    allMessages.removeWhere((m) => m.contactId == cid);
     notifyListeners();
   }
 
