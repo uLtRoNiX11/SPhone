@@ -89,19 +89,20 @@ jobs:
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           txt = manifest_path.read_text()
 
-          # Add local socket permission for ESP32-S3 SoftAP (192.168.4.1:4330) + USB host feature
-          if "android.permission.INTERNET" not in txt:
-              txt = txt.replace(
-                  "<application",
-                  '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
-                  1,
-              )
-          if "android.hardware.usb.host" not in txt:
-              txt = txt.replace(
-                  "<application",
-                  '<uses-feature android:name="android.hardware.usb.host" android:required="false" />\n    <application',
-                  1,
-              )
+          # Add Wi-Fi SoftAP, BLE (Android 12+ & legacy) & USB host permissions
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />',
+              '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+              '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />',
+              '<uses-feature android:name="android.hardware.usb.host" android:required="false" />',
+          ]
+          inject = "\n    ".join(p for p in perms if p not in txt)
+          if inject:
+              txt = txt.replace("<application", f"{inject}\n    <application", 1)
 
           # Update launcher label to CSEM
           txt = re.sub(r'android:label="[^"]*"', 'android:label="CSEM"', txt, count=1)
@@ -136,22 +137,20 @@ jobs:
           name: csem-android-mvp-apk
           path: csem-android-mvp.apk
 
-      - name: Publish APK to GitHub Release (csem-mvp-v0.2.0)
+      - name: Publish APK to GitHub Release (csem-mvp-v0.3.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: csem-mvp-v0.2.0
-          name: CSEM Android Companion MVP v0.2.0 (Wi-Fi Bridge + USB-OTG)
+          tag_name: csem-mvp-v0.3.0
+          name: CSEM Android Companion MVP v0.3.0 (BLE + Wi-Fi + USB-OTG)
           body: |
-            Wire-compatible Android companion APK with **built-in Wi-Fi Bridge mode** — no USB-OTG cable or second LoRa radio needed to chat wirelessly with the CM5 right now!
+            Tri-mode Android companion APK for the **CSEM 4-Way Off-Grid LoRa Bridge**:
+            - **BLE (`CSEM-LoRa-BLE`)** — low-power pocket link via Nordic UART Service (MTU up to 247B)
+            - **Wi-Fi Bridge (`CSEM-LoRa-Bridge` / `192.168.4.1:4330`)** — high-speed WebP image & text link
+            - **USB-OTG** — wired serial fallback
 
-            ### How to Connect (Off-Grid Wi-Fi Bridge — Recommended)
-            1. Install **`csem-android-mvp.apk`** below on your Android phone.
-            2. Join the ESP32-S3's built-in Wi-Fi hotspot:
-               - **SSID:** `CSEM-LoRa-Bridge`
-               - **Password:** `csem-lora-433`
-               - **Bridge TCP Address:** `192.168.4.1:4330` (pre-filled!)
-            3. Open **CSEM** → tap the **shield icon** → paste the 64-hex key from the CM5 (`cat ~/.csem_key`) → verify fingerprint **`F50E636C`**.
-            4. Tap **Connect Wi-Fi Bridge** and send your first encrypted message — it relays wirelessly through the ESP32-S3 to **both** the CM5 (`✓ ACK`) **and** 433 MHz LoRa!
+            ### Range Architecture Note
+            - Phone ↔ ESP32-S3 hop: **BLE (~10–50m)** or **Wi-Fi AP (~30–100m)**.
+            - **Kilometer-scale range (1–15 km)** is provided by **433 MHz LoRa (SX1278 Ra-02)** between two ESP32-S3 + Ra-02 radios (one with each person).
 
-            *USB-OTG mode is also still available via the segmented toggle inside the shield menu.*
+            Key fingerprint verification: paste the 64-hex key from CM5 (`cat ~/.csem_key`) → verify **`F50E636C`**.
           files: csem-android-mvp.apk

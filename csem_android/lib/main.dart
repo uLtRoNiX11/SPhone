@@ -124,19 +124,31 @@ class _ChatScreenState extends State<ChatScreen> {
                 segments: const [
                   ButtonSegment(
                     value: LinkMode.wifi,
-                    icon: Icon(Icons.wifi_rounded, size: 18),
-                    label: Text('Wi-Fi Bridge'),
+                    icon: Icon(Icons.wifi_rounded, size: 16),
+                    label: Text('Wi-Fi'),
+                  ),
+                  ButtonSegment(
+                    value: LinkMode.ble,
+                    icon: Icon(Icons.bluetooth_rounded, size: 16),
+                    label: Text('BLE'),
                   ),
                   ButtonSegment(
                     value: LinkMode.usb,
-                    icon: Icon(Icons.usb_rounded, size: 18),
-                    label: Text('USB-OTG'),
+                    icon: Icon(Icons.usb_rounded, size: 16),
+                    label: Text('USB'),
                   ),
                 ],
                 selected: {selectedMode},
                 onSelectionChanged: (s) =>
                     setSheetState(() => selectedMode = s.first),
               ),
+              if (selectedMode == LinkMode.ble) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Connects to nearby ESP32-S3 "CSEM-LoRa-BLE" (~10–50m hop), which relays packets over 433 MHz LoRa for kilometer-scale range.',
+                  style: TextStyle(color: Color(0xFF8B949E), fontSize: 11.5),
+                ),
+              ],
               if (selectedMode == LinkMode.wifi) ...[
                 const SizedBox(height: 10),
                 const Text(
@@ -190,9 +202,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
-                child: Text(selectedMode == LinkMode.wifi
-                    ? 'Connect Wi-Fi Bridge'
-                    : 'Connect USB-OTG'),
+                child: Text(switch (selectedMode) {
+                  LinkMode.wifi => 'Connect Wi-Fi Bridge',
+                  LinkMode.ble => 'Scan & Connect BLE',
+                  LinkMode.usb => 'Connect USB-OTG',
+                }),
               ),
               const SizedBox(height: 14),
               TextField(
@@ -271,7 +285,11 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final ok = _transport.connected;
-    final modeTag = _transport.mode == LinkMode.wifi ? 'Wi-Fi' : 'USB';
+    final modeTag = switch (_transport.mode) {
+      LinkMode.wifi => 'Wi-Fi',
+      LinkMode.ble => 'BLE',
+      LinkMode.usb => 'USB',
+    };
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF141921),
