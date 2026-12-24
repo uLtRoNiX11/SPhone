@@ -28,7 +28,7 @@
 | **CM5 UART0 Hardware Link** | **LIVE & Verified** | RP1 UART0 enabled via `dtparam=uart0=on` (`/dev/ttyAMA0`, `root:dialout 0660`, IRQ 125); verified live encrypted `[LoRa TX]` packets |
 | **CM5 CLI Client (`csem_app.py`)** | **LIVE & Verified** | Stop-and-Wait ARQ, ChaCha20-Poly1305 AEAD, adaptive WebP compression, `/img`, `/ping`, `/status` |
 | **CM5 Touchscreen App (`csem_gui.py`)** | **LIVE on Phosh** | Minimalist **black monochrome + `Geist Mono`** GTK4/Libadwaita UI, **multi-device Contacts list**, **Pillow→PNG WebP decoding + full-screen Lightbox viewer** (zoom 2× + save to `~/Pictures`), black **`csem.`** icon |
-| **Android Companion MVP (`v0.4.0`)** | **Building / Ready** | Matching **black monochrome + `Geist Mono`**, **`csem.`** launcher icon, **multi-device Contacts**, **pinch-to-zoom Image Viewer**, plus **BLE + Wi-Fi + USB-OTG** |
+| **Android Companion MVP (`v0.4.0`)** | **APK Published** | Matching **black monochrome + `Geist Mono`**, **`csem.`** launcher icon, **multi-device Contacts**, **pinch-to-zoom Image Viewer**, plus **BLE + Wi-Fi + USB-OTG** (`22.2 MB`, run `#51653702684`) |
 | **Two-Way CM5 ↔ Android Chat** | **LIVE & Verified!** | End-to-end **ChaCha20-Poly1305** encrypted bidirectional messaging & **`✓ ACK`** verified live between CM5 and Android |
 | **4G/5G HAT Coexistence** | **Preserved** | Waveshare SIM7600G-H (`/dev/ttyUSB1` GNSS, `ttyUSB2–3` modem) & 3-pin debug console (`/dev/ttyAMA10`) completely untouched |
 
