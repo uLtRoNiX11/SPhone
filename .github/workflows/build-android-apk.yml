@@ -44,6 +44,7 @@ jobs:
           cp -rf /tmp/csem_backup/lib/* ./lib/
           mkdir -p android/app/src/main/res/xml
           cp -f /tmp/csem_backup/device_filter.xml android/app/src/main/res/xml/device_filter.xml
+          rm -f test/widget_test.dart
           flutter pub get
 
       - name: Ensure AGP 8 namespace compatibility for older plugins (usb_serial)

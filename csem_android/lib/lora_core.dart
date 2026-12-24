@@ -154,7 +154,7 @@ class CsemCodec {
 
     final header = raw.sublist(0, headerLen);
     final nonce = raw.sublist(headerLen, headerLen + nonceLen);
-    final ctStart = headerLen + nonceLen;
+    const ctStart = headerLen + nonceLen;
     final macStart = raw.length - tagLen;
     final cipherText = raw.sublist(ctStart, macStart);
     final macBytes = raw.sublist(macStart);
