@@ -47,15 +47,18 @@ jobs:
           rm -f test/widget_test.dart
           flutter pub get
 
-      - name: Ensure AGP 8 namespace compatibility for older plugins (usb_serial)
+      - name: Ensure AGP 8 namespace compatibility for older plugins
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import glob, re
 
-          # 1. Directly patch any pub-cache plugin missing AGP 8 namespace using its own manifest package
-          for p in glob.glob("/home/runner/.pub-cache/hosted/pub.dev/usb_serial-*/android/build.gradle"):
+          # Directly patch any pub-cache plugin missing AGP 8 namespace using its own manifest package
+          for p in glob.glob("/home/runner/.pub-cache/hosted/pub.dev/*/android/build.gradle"):
               gp = Path(p)
+              gtxt = gp.read_text()
+              if "namespace" in gtxt:
+                  continue
               mp = gp.parent / "src/main/AndroidManifest.xml"
               pkg = None
               if mp.exists():
@@ -65,8 +68,7 @@ jobs:
                       pkg = m.group(1)
                       mtxt = re.sub(r'\s+package="[^"]*"', "", mtxt)
                       mp.write_text(mtxt)
-              gtxt = gp.read_text()
-              if "namespace" not in gtxt and pkg:
+              if pkg:
                   gtxt = re.sub(
                       r"android\s*\{",
                       f'android {{\n    namespace "{pkg}"',
@@ -75,26 +77,6 @@ jobs:
                   )
                   gp.write_text(gtxt)
                   print(f"Patched {gp} with namespace={pkg}")
-
-          # 2. Also add Groovy fallback inside root android/build.gradle
-          root_gradle = Path("android/build.gradle")
-          if root_gradle.exists():
-              txt = root_gradle.read_text()
-              if "if (namespace == null)" not in txt:
-                  patch = """
-          subprojects {
-              afterEvaluate { project ->
-                  if (project.hasProperty('android')) {
-                      project.android {
-                          if (namespace == null) {
-                              namespace project.group.toString()
-                          }
-                      }
-                  }
-              }
-          }
-          """
-                  root_gradle.write_text(txt + "\n" + patch)
           print("AGP 8 namespace check complete")
           PY
 
