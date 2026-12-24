@@ -89,6 +89,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _openInfoSheet() {
     final keyCtrl = TextEditingController();
+    final hostCtrl = TextEditingController(text: _transport.bridgeHost);
+    final portCtrl = TextEditingController(text: _transport.bridgePort.toString());
+    LinkMode selectedMode = _transport.mode;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -96,90 +100,153 @@ class _ChatScreenState extends State<ChatScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-            20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('CSEM Link & Security',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 12),
-            _infoRow('Key Fingerprint', _transport.fingerprint),
-            _infoRow('Cipher', 'ChaCha20-Poly1305 AEAD'),
-            _infoRow('Radio', '433 MHz · SF7 · BW 125 kHz · 0x12'),
-            _infoRow('USB Bridge', _transport.statusDetail),
-            _infoRow('TX / RX / ACK',
-                '${_transport.txPackets} / ${_transport.rxPackets} / ${_transport.acksReceived}'),
-            _infoRow('Retries / BadTag',
-                '${_transport.retriesTotal} / ${_transport.badTagCount}'),
-            const SizedBox(height: 14),
-            TextField(
-              controller: keyCtrl,
-              decoration: InputDecoration(
-                labelText: 'Paste 64-char PSK hex from CM5 ~/.csem_key',
-                filled: true,
-                fillColor: const Color(0xFF1E2530),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () async {
-                      try {
-                        await _transport.saveKeyHex(keyCtrl.text);
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      } catch (e) {
-                        if (ctx.mounted) {
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Invalid key: $e')));
-                        }
-                      }
-                    },
-                    child: const Text('Save Key'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+              20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('CSEM Bridge & Security',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              _infoRow('Key Fingerprint', _transport.fingerprint),
+              _infoRow('Cipher', 'ChaCha20-Poly1305 AEAD'),
+              _infoRow('Radio', '433 MHz · SF7 · BW 125 kHz · 0x12'),
+              _infoRow('Link Status', _transport.statusDetail),
+              _infoRow('TX / RX / ACK',
+                  '${_transport.txPackets} / ${_transport.rxPackets} / ${_transport.acksReceived}'),
+              _infoRow('Retries / BadTag',
+                  '${_transport.retriesTotal} / ${_transport.badTagCount}'),
+              const SizedBox(height: 14),
+              SegmentedButton<LinkMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: LinkMode.wifi,
+                    icon: Icon(Icons.wifi_rounded, size: 18),
+                    label: Text('Wi-Fi Bridge'),
                   ),
+                  ButtonSegment(
+                    value: LinkMode.usb,
+                    icon: Icon(Icons.usb_rounded, size: 18),
+                    label: Text('USB-OTG'),
+                  ),
+                ],
+                selected: {selectedMode},
+                onSelectionChanged: (s) =>
+                    setSheetState(() => selectedMode = s.first),
+              ),
+              if (selectedMode == LinkMode.wifi) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Connect phone Wi-Fi to "CSEM-LoRa-Bridge" (pass: csem-lora-433), then tap Connect.',
+                  style: TextStyle(color: Color(0xFF8B949E), fontSize: 11.5),
                 ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: () async {
-                    await _transport.connectFirstUsb();
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  child: const Text('Reconnect USB'),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: hostCtrl,
+                        decoration: InputDecoration(
+                          labelText: 'Bridge IP',
+                          filled: true,
+                          fillColor: const Color(0xFF1E2530),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: portCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Port',
+                          filled: true,
+                          fillColor: const Color(0xFF1E2530),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _transport.sendText('ping');
-                    },
-                    child: const Text('Send Ping'),
-                  ),
+              const SizedBox(height: 10),
+              FilledButton(
+                onPressed: () async {
+                  final port = int.tryParse(portCtrl.text.trim()) ?? defaultBridgePort;
+                  await _transport.saveConnectionSettings(
+                    newMode: selectedMode,
+                    host: hostCtrl.text,
+                    port: port,
+                  );
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text(selectedMode == LinkMode.wifi
+                    ? 'Connect Wi-Fi Bridge'
+                    : 'Connect USB-OTG'),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: keyCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Paste 64-char PSK hex from CM5 ~/.csem_key',
+                  filled: true,
+                  fillColor: const Color(0xFF1E2530),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton(
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        try {
+                          await _transport.saveKeyHex(keyCtrl.text);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(content: Text('Invalid key: $e')));
+                          }
+                        }
+                      },
+                      child: const Text('Save Key'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _transport.sendText('ping');
+                      },
+                      child: const Text('Send Ping'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
                     onPressed: () {
                       _transport.clearHistory();
                       Navigator.pop(ctx);
                     },
-                    child: const Text('Clear Chat'),
+                    child: const Text('Clear'),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -195,7 +262,7 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Text(v,
                   textAlign: TextAlign.end,
                   style: const TextStyle(
-                      fontFamily: 'monospace', fontSize: 12.5)),
+                      fontFamily: 'monospace', fontSize: 12)),
             ),
           ],
         ),
@@ -204,6 +271,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final ok = _transport.connected;
+    final modeTag = _transport.mode == LinkMode.wifi ? 'Wi-Fi' : 'USB';
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF141921),
@@ -223,8 +291,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 const SizedBox(width: 5),
                 Text(
                   ok
-                      ? '433 MHz · ${_transport.fingerprint}'
-                      : '433 MHz · Offline',
+                      ? '$modeTag · 433 MHz · ${_transport.fingerprint}'
+                      : '$modeTag · Offline',
                   style:
                       const TextStyle(fontSize: 11, color: Color(0xFF8B949E)),
                 ),
@@ -236,23 +304,25 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.security_rounded),
-            tooltip: 'Security & USB Settings',
+            tooltip: 'Bridge & Security Settings',
             onPressed: _openInfoSheet,
           ),
         ],
       ),
       body: Column(
         children: [
-          if (_transport.codec == null)
+          if (!ok || _transport.codec == null)
             Container(
               width: double.infinity,
               color: const Color(0xFF2B2112),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: GestureDetector(
                 onTap: _openInfoSheet,
-                child: const Text(
-                  'Tap here or the shield icon to paste the 64-char key from CM5 ~/.csem_key.',
-                  style: TextStyle(color: Color(0xFFF3C87B), fontSize: 12),
+                child: Text(
+                  _transport.codec == null
+                      ? 'Tap shield icon to paste the 64-char key from CM5 ~/.csem_key.'
+                      : '${_transport.statusDetail} — tap to configure / reconnect.',
+                  style: const TextStyle(color: Color(0xFFF3C87B), fontSize: 12),
                 ),
               ),
             ),
@@ -270,7 +340,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                 fontSize: 18, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 6),
                         Text(
-                          'ChaCha20-Poly1305 over 433 MHz LoRa\nFingerprint: ${_transport.fingerprint}',
+                          'ChaCha20-Poly1305 · $modeTag → 433 MHz LoRa\nFingerprint: ${_transport.fingerprint}',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                               color: Color(0xFF8B949E), fontSize: 13),

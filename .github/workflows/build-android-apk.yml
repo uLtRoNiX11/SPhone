@@ -89,7 +89,13 @@ jobs:
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           txt = manifest_path.read_text()
 
-          # Add USB host feature
+          # Add local socket permission for ESP32-S3 SoftAP (192.168.4.1:4330) + USB host feature
+          if "android.permission.INTERNET" not in txt:
+              txt = txt.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
+                  1,
+              )
           if "android.hardware.usb.host" not in txt:
               txt = txt.replace(
                   "<application",
@@ -130,19 +136,22 @@ jobs:
           name: csem-android-mvp-apk
           path: csem-android-mvp.apk
 
-      - name: Publish APK to GitHub Release (csem-mvp-latest)
+      - name: Publish APK to GitHub Release (csem-mvp-v0.2.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: csem-mvp-v0.1.0
-          name: CSEM Android Companion MVP (v0.1.0)
+          tag_name: csem-mvp-v0.2.0
+          name: CSEM Android Companion MVP v0.2.0 (Wi-Fi Bridge + USB-OTG)
           body: |
-            Wire-compatible Android companion APK for the **CSEM Off-Grid Encrypted LoRa Chat** system (Raspberry Pi CM5 + ESP32-S3 N8R8 + SX1278 Ra-02 @ 433 MHz).
+            Wire-compatible Android companion APK with **built-in Wi-Fi Bridge mode** — no USB-OTG cable or second LoRa radio needed to chat wirelessly with the CM5 right now!
 
-            ### How to Install & Pair
-            1. Download **`csem-android-mvp.apk`** below on your Android phone and install it (allow "Install unknown apps" if prompted).
-            2. Plug a **second ESP32-S3 N8R8 + Ra-02** (flashed with `csem_bridge/csem_bridge.ino`, 433 MHz antenna attached) into your phone via USB-OTG.
-            3. Tap the **shield icon** → paste the 64-hex-char pre-shared key from the CM5 (`cat ~/.csem_key`).
-            4. Verify the fingerprint matches **`F50E636C`** on both devices, then send your first encrypted LoRa text or WebP image!
+            ### How to Connect (Off-Grid Wi-Fi Bridge — Recommended)
+            1. Install **`csem-android-mvp.apk`** below on your Android phone.
+            2. Join the ESP32-S3's built-in Wi-Fi hotspot:
+               - **SSID:** `CSEM-LoRa-Bridge`
+               - **Password:** `csem-lora-433`
+               - **Bridge TCP Address:** `192.168.4.1:4330` (pre-filled!)
+            3. Open **CSEM** → tap the **shield icon** → paste the 64-hex key from the CM5 (`cat ~/.csem_key`) → verify fingerprint **`F50E636C`**.
+            4. Tap **Connect Wi-Fi Bridge** and send your first encrypted message — it relays wirelessly through the ESP32-S3 to **both** the CM5 (`✓ ACK`) **and** 433 MHz LoRa!
 
-            *Built automatically via GitHub Actions.*
+            *USB-OTG mode is also still available via the segmented toggle inside the shield menu.*
           files: csem-android-mvp.apk

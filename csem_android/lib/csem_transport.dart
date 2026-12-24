@@ -1,4 +1,9 @@
-// USB-OTG Serial + Stop-and-Wait ARQ transport for CSEM Android Companion App.
+// Dual-mode transport for CSEM Android Companion App:
+//   1. Wi-Fi Bridge (default): TCP socket to ESP32-S3 SoftAP (192.168.4.1:4330) — NO OTG cable needed!
+//   2. USB-OTG Serial (optional fallback): direct USB cable to ESP32-S3 @ 115200 8N1.
+//
+// Both modes carry the exact same binary frame: [0xAA, 0x55, len, ...payload...]
+// encrypted end-to-end with ChaCha20-Poly1305 AEAD.
 
 import 'dart:async';
 import 'dart:convert';
@@ -15,10 +20,19 @@ import 'package:usb_serial/usb_serial.dart';
 import 'lora_core.dart';
 
 const String _prefKeyHex = 'csem_psk_hex';
+const String _prefMode = 'csem_transport_mode'; // "wifi" | "usb"
+const String _prefHost = 'csem_bridge_host';
+const String _prefPort = 'csem_bridge_port';
+
+const String defaultBridgeHost = '192.168.4.1';
+const int defaultBridgePort = 4330;
 const int _uartBaud = 115200;
+
 const Duration _frameTimeout = Duration(milliseconds: 1500);
 const Duration _ackTimeout = Duration(milliseconds: 4000);
 const int _maxRetries = 5;
+
+enum LinkMode { wifi, usb }
 
 enum MsgStatus { sending, sent, failed, received }
 
@@ -57,7 +71,12 @@ enum _ParseState { sync1, sync2, len, payload }
 
 class CsemTransport extends ChangeNotifier {
   CsemCodec? codec;
-  UsbPort? _port;
+  LinkMode mode = LinkMode.wifi;
+  String bridgeHost = defaultBridgeHost;
+  int bridgePort = defaultBridgePort;
+
+  UsbPort? _usbPort;
+  Socket? _tcpSocket;
   StreamSubscription<Uint8List>? _sub;
   bool connected = false;
   String statusDetail = 'Disconnected';
@@ -72,7 +91,6 @@ class CsemTransport extends ChangeNotifier {
   int _localId = 1;
   int _nextMsgId = Random.secure().nextInt(0xFFFF);
 
-  // UART frame parser state
   _ParseState _state = _ParseState.sync1;
   int _expectedLen = 0;
   final List<int> _buf = [];
@@ -86,12 +104,16 @@ class CsemTransport extends ChangeNotifier {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_prefKeyHex);
-    if (saved != null && saved.length == 64) {
-      codec = CsemCodec(CsemCodec.keyFromHex(saved));
+    final savedKey = prefs.getString(_prefKeyHex);
+    if (savedKey != null && savedKey.length == 64) {
+      codec = CsemCodec(CsemCodec.keyFromHex(savedKey));
     }
+    final savedMode = prefs.getString(_prefMode);
+    if (savedMode == 'usb') mode = LinkMode.usb;
+    bridgeHost = prefs.getString(_prefHost) ?? defaultBridgeHost;
+    bridgePort = int.tryParse(prefs.getString(_prefPort) ?? '') ?? defaultBridgePort;
     notifyListeners();
-    await connectFirstUsb();
+    await connect();
   }
 
   Future<void> saveKeyHex(String hex) async {
@@ -100,6 +122,67 @@ class CsemTransport extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefKeyHex, CsemCodec.keyToHex(key));
     notifyListeners();
+  }
+
+  Future<void> saveConnectionSettings({
+    required LinkMode newMode,
+    required String host,
+    required int port,
+  }) async {
+    mode = newMode;
+    bridgeHost = host.trim().isEmpty ? defaultBridgeHost : host.trim();
+    bridgePort = (port > 0 && port < 65536) ? port : defaultBridgePort;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefMode, mode == LinkMode.wifi ? 'wifi' : 'usb');
+    await prefs.setString(_prefHost, bridgeHost);
+    await prefs.setString(_prefPort, bridgePort.toString());
+    notifyListeners();
+    await connect();
+  }
+
+  Future<bool> connect() async {
+    if (mode == LinkMode.wifi) {
+      return connectWifiBridge();
+    }
+    return connectFirstUsb();
+  }
+
+  Future<bool> connectWifiBridge() async {
+    await disconnect();
+    statusDetail = 'Connecting to $bridgeHost:$bridgePort…';
+    notifyListeners();
+    try {
+      final sock = await Socket.connect(
+        bridgeHost,
+        bridgePort,
+        timeout: const Duration(seconds: 4),
+      );
+      sock.setOption(SocketOption.tcpNoDelay, true);
+      _tcpSocket = sock;
+      _resetParser();
+      _sub = sock.listen(
+        _onIncomingBytes,
+        onError: (e) {
+          statusDetail = 'Wi-Fi error: $e';
+          connected = false;
+          notifyListeners();
+        },
+        onDone: () {
+          statusDetail = 'Wi-Fi bridge disconnected';
+          connected = false;
+          notifyListeners();
+        },
+      );
+      connected = true;
+      statusDetail = 'Wi-Fi $bridgeHost:$bridgePort';
+      notifyListeners();
+      return true;
+    } catch (e) {
+      statusDetail = 'Join Wi-Fi "CSEM-LoRa-Bridge" ($bridgeHost:$bridgePort)';
+      connected = false;
+      notifyListeners();
+      return false;
+    }
   }
 
   Future<bool> connectFirstUsb() async {
@@ -128,9 +211,10 @@ class CsemTransport extends ChangeNotifier {
       UsbPort.PARITY_NONE,
     );
 
-    _port = port;
+    _usbPort = port;
+    _resetParser();
     _sub = port.inputStream?.listen(
-      _onSerialBytes,
+      _onIncomingBytes,
       onError: (e) {
         statusDetail = 'USB error: $e';
         connected = false;
@@ -144,7 +228,7 @@ class CsemTransport extends ChangeNotifier {
     );
 
     connected = true;
-    statusDetail = '${dev.productName ?? 'ESP32-S3'} @ $_uartBaud';
+    statusDetail = 'USB ${dev.productName ?? 'ESP32-S3'} @ $_uartBaud';
     notifyListeners();
     return true;
   }
@@ -152,14 +236,19 @@ class CsemTransport extends ChangeNotifier {
   Future<void> disconnect() async {
     await _sub?.cancel();
     _sub = null;
-    await _port?.close();
-    _port = null;
+    try {
+      await _tcpSocket?.close();
+    } catch (_) {}
+    _tcpSocket = null;
+    try {
+      await _usbPort?.close();
+    } catch (_) {}
+    _usbPort = null;
     connected = false;
-    statusDetail = 'Disconnected';
     notifyListeners();
   }
 
-  void _onSerialBytes(Uint8List data) {
+  void _onIncomingBytes(Uint8List data) {
     final now = DateTime.now();
     if (_state != _ParseState.sync1 &&
         now.difference(_lastByte) > _frameTimeout) {
@@ -261,7 +350,8 @@ class CsemTransport extends ChangeNotifier {
       ));
     } else {
       final dir = await getApplicationDocumentsDirectory();
-      final f = File('${dir.path}/csem_rx_${DateTime.now().millisecondsSinceEpoch}.webp');
+      final f = File(
+          '${dir.path}/csem_rx_${DateTime.now().millisecondsSinceEpoch}.webp');
       await f.writeAsBytes(full);
       messages.add(ChatMessage(
         id: _localId++,
@@ -277,12 +367,28 @@ class CsemTransport extends ChangeNotifier {
   }
 
   Future<bool> _writeFrame(Uint8List payload) async {
-    final p = _port;
-    if (p == null || !connected) return false;
-    await p.write(wrapUartFrame(payload));
-    txPackets++;
-    notifyListeners();
-    return true;
+    if (!connected) return false;
+    final frame = wrapUartFrame(payload);
+    try {
+      if (mode == LinkMode.wifi) {
+        final sock = _tcpSocket;
+        if (sock == null) return false;
+        sock.add(frame);
+        await sock.flush();
+      } else {
+        final p = _usbPort;
+        if (p == null) return false;
+        await p.write(frame);
+      }
+      txPackets++;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      statusDetail = 'Send error: $e';
+      connected = false;
+      notifyListeners();
+      return false;
+    }
   }
 
   Future<bool> _sendChunk(
@@ -300,7 +406,9 @@ class CsemTransport extends ChangeNotifier {
       final waiter = Completer<int>();
       _ackWaiters[key] = waiter;
       msg.progress = total > 1 ? '${idx + 1}/$total' : '';
-      if (attempt > 1) msg.progress = '${msg.progress} · retry ${attempt - 1}'.trim();
+      if (attempt > 1) {
+        msg.progress = '${msg.progress} · retry ${attempt - 1}'.trim();
+      }
       notifyListeners();
 
       final payload = await c.encodeDataChunk(
@@ -348,7 +456,7 @@ class CsemTransport extends ChangeNotifier {
 
     if (!connected || codec == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'No radio';
+      msg.progress = codec == null ? 'No key' : 'Offline';
       notifyListeners();
       return;
     }
@@ -387,7 +495,8 @@ class CsemTransport extends ChangeNotifier {
     if (webp == null) return;
 
     final dir = await getApplicationDocumentsDirectory();
-    final local = File('${dir.path}/csem_tx_${DateTime.now().millisecondsSinceEpoch}.webp');
+    final local =
+        File('${dir.path}/csem_tx_${DateTime.now().millisecondsSinceEpoch}.webp');
     await local.writeAsBytes(webp);
 
     final chunks = chunkBytes(webp);
@@ -407,7 +516,7 @@ class CsemTransport extends ChangeNotifier {
 
     if (!connected || codec == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'No radio';
+      msg.progress = codec == null ? 'No key' : 'Offline';
       notifyListeners();
       return;
     }
@@ -429,7 +538,7 @@ class CsemTransport extends ChangeNotifier {
     if (!msg.isOut) return;
     if (!connected || codec == null) {
       msg.status = MsgStatus.failed;
-      msg.progress = codec == null ? 'No key' : 'No radio';
+      msg.progress = codec == null ? 'No key' : 'Offline';
       notifyListeners();
       return;
     }
