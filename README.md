@@ -15,7 +15,7 @@
 ## Quick Links
 
 - **Full Technical Bring-Up & Troubleshooting Report (PDF):** [`CSEM_Integration_and_Bringup_Report.pdf`](./CSEM_Integration_and_Bringup_Report.pdf)
-- **Android Companion MVP APK (GitHub Releases):** [Releases → `csem-mvp-v0.3.0`](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.3.0) *(BLE NUS + Wi-Fi Bridge + USB-OTG)*
+- **Android Companion MVP APK (GitHub Releases):** [Releases → `csem-mvp-v0.4.0`](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.4.0) *(Black theme, Geist Mono, Contacts, Lightbox, BLE + Wi-Fi + USB-OTG)*
 - **CI APK Build Workflow:** [`.github/workflows/build-android-apk.yml`](./.github/workflows/build-android-apk.yml)
 
 ---
@@ -27,8 +27,8 @@
 | **ESP32-S3 N8R8 4-Way Bridge** | **LIVE / Flashing** | Bridges `UART1` (CM5) ↔ **Wi-Fi SoftAP `CSEM-LoRa-Bridge`** ↔ **BLE NUS `CSEM-LoRa-BLE`** ↔ `SX1278` (433 MHz LoRa, `default_8MB` 3MB app partition) |
 | **CM5 UART0 Hardware Link** | **LIVE & Verified** | RP1 UART0 enabled via `dtparam=uart0=on` (`/dev/ttyAMA0`, `root:dialout 0660`, IRQ 125); verified live encrypted `[LoRa TX]` packets |
 | **CM5 CLI Client (`csem_app.py`)** | **LIVE & Verified** | Stop-and-Wait ARQ, ChaCha20-Poly1305 AEAD, adaptive WebP compression, `/img`, `/ping`, `/status` |
-| **CM5 Touchscreen App (`csem_gui.py`)** | **LIVE on Phosh** | Dark, Signal-inspired GTK4 + Libadwaita app with SQLite offline history, inline WebP previews, tap-to-retry & app drawer icon |
-| **Android Companion MVP (`v0.3.0`)** | **APK Published** | Tri-mode: **BLE NUS (`CSEM-LoRa-BLE`)** + **Wi-Fi Bridge** + **USB-OTG**; built green via GitHub Actions (`21.9 MB`, run `#51651138373`) |
+| **CM5 Touchscreen App (`csem_gui.py`)** | **LIVE on Phosh** | Minimalist **black monochrome + `Geist Mono`** GTK4/Libadwaita UI, **multi-device Contacts list**, **Pillow→PNG WebP decoding + full-screen Lightbox viewer** (zoom 2× + save to `~/Pictures`), black **`csem.`** icon |
+| **Android Companion MVP (`v0.4.0`)** | **Building / Ready** | Matching **black monochrome + `Geist Mono`**, **`csem.`** launcher icon, **multi-device Contacts**, **pinch-to-zoom Image Viewer**, plus **BLE + Wi-Fi + USB-OTG** |
 | **Two-Way CM5 ↔ Android Chat** | **LIVE & Verified!** | End-to-end **ChaCha20-Poly1305** encrypted bidirectional messaging & **`✓ ACK`** verified live between CM5 and Android |
 | **4G/5G HAT Coexistence** | **Preserved** | Waveshare SIM7600G-H (`/dev/ttyUSB1` GNSS, `ttyUSB2–3` modem) & 3-pin debug console (`/dev/ttyAMA10`) completely untouched |
 
@@ -252,8 +252,8 @@ SPhone/
 
 ---
 
-### 3. Install & Pair the Android Companion MVP (`v0.3.0`)
-1. Download **`csem-android-mvp.apk`** (`21.9 MB`) from [GitHub Releases (`csem-mvp-v0.3.0`)](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.3.0) and sideload it on your Android device.
+### 3. Install & Pair the Android Companion (`v0.4.0`)
+1. Download **`csem-android-mvp.apk`** from [GitHub Releases (`csem-mvp-v0.4.0`)](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.4.0) and install over your previous build (auto-migrates your saved key into Contacts!).
 2. Open **CSEM** → tap the **shield icon** → paste the 64-hex key from the CM5 (`cat ~/.csem_key`) → verify fingerprint **`F50E636C`**.
 3. Pick any of the 3 built-in link modes:
    - **BLE (`CSEM-LoRa-BLE`) — Low-power pocket hop (~10–50m):** Turn on Bluetooth → tap **Scan & Connect BLE**. Uses Nordic UART Service (MTU up to `247 B`). Keeps your phone's Wi-Fi free!
