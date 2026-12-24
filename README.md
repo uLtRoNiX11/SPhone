@@ -24,12 +24,12 @@
 
 | Subsystem | Status | Details |
 | :--- | :--- | :--- |
-| **ESP32-S3 N8R8 3-Way Bridge** | **Upgraded** | Bridges `UART1` (CM5) ↔ **Wi-Fi SoftAP `CSEM-LoRa-Bridge` (`192.168.4.1:4330`)** ↔ `SX1278` (433 MHz LoRa) with zero echo |
+| **ESP32-S3 N8R8 3-Way Bridge** | **LIVE & Verified** | Flashed & hash-verified on `COM5`; bridges `UART1` (CM5) ↔ **Wi-Fi SoftAP `CSEM-LoRa-Bridge` (`192.168.4.1:4330`)** ↔ `SX1278` (433 MHz LoRa) with zero echo |
 | **CM5 UART0 Hardware Link** | **LIVE & Verified** | RP1 UART0 enabled via `dtparam=uart0=on` (`/dev/ttyAMA0`, `root:dialout 0660`, IRQ 125); verified live encrypted `[LoRa TX]` packets |
 | **CM5 CLI Client (`csem_app.py`)** | **LIVE & Verified** | Stop-and-Wait ARQ, ChaCha20-Poly1305 AEAD, adaptive WebP compression, `/img`, `/ping`, `/status` |
 | **CM5 Touchscreen App (`csem_gui.py`)** | **LIVE on Phosh** | Dark, Signal-inspired GTK4 + Libadwaita app with SQLite offline history, inline WebP previews, tap-to-retry & app drawer icon |
 | **Android Companion MVP (`v0.2.0`)** | **APK Published** | Defaults to **Wi-Fi Bridge** (no USB-OTG or 2nd radio needed!) + USB-OTG toggle; built green via GitHub Actions (`21.7 MB`) |
-| **Two-Way CM5 ↔ Android Chat** | **Ready to Test** | Join `CSEM-LoRa-Bridge`, paste key (`F50E636C`), and exchange real encrypted text/images + `✓ ACK` wirelessly |
+| **Two-Way CM5 ↔ Android Chat** | **LIVE & Verified!** | End-to-end **ChaCha20-Poly1305** encrypted bidirectional messaging & **`✓ ACK`** verified live between CM5 and Android via `CSEM-LoRa-Bridge` |
 | **4G/5G HAT Coexistence** | **Preserved** | Waveshare SIM7600G-H (`/dev/ttyUSB1` GNSS, `ttyUSB2–3` modem) & 3-pin debug console (`/dev/ttyAMA10`) completely untouched |
 
 ---
@@ -288,8 +288,9 @@ Full logs and screenshots are documented in [`CSEM_Integration_and_Bringup_Repor
 - [x] Verify ESP32-S3 N8R8 + SX1278 433 MHz bridge firmware (`COM5`)
 - [x] Enable CM5 RP1 UART0 (`/dev/ttyAMA0`) and verify live encrypted LoRa TX
 - [x] Ship native dark GTK4 + Libadwaita touchscreen app on CM5 Phosh
-- [x] Scaffold wire-compatible Flutter Android MVP + automated GitHub Actions APK CI
-- [ ] Pair second ESP32-S3 + Ra-02 bridge for two-way live text & WebP range tests (RSSI/SNR logging)
+- [x] Ship wire-compatible Flutter Android MVP v0.2.0 (Wi-Fi Bridge + USB-OTG) via GitHub Actions (`csem-mvp-v0.2.0`)
+- [x] Verify live two-way encrypted CM5 ↔ ESP32-S3 N8R8 ↔ Android messaging with `✓ ACK`
+- [ ] Pair second ESP32-S3 + Ra-02 bridge for two-way over-the-air 433 MHz RF range tests (RSSI/SNR logging)
 - [ ] Upgrade CM5 power rail to a dedicated 5V/5A PSU to eliminate `hwmon hwmon3` undervoltage events
 - [ ] Add Android local SQLite message persistence & key QR-code pairing
 - [ ] Design custom KiCad CM5 carrier PCB integrating ESP32-S3, SX1278, battery charger & power rails
