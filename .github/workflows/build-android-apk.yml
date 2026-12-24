@@ -1,0 +1,165 @@
+name: Build CSEM Android MVP APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'csem_android/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: csem_android
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.27.4
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Generate Android scaffolding & fetch packages
+        run: |
+          mkdir -p /tmp/csem_backup
+          cp -r pubspec.yaml lib android/app/src/main/res/xml/device_filter.xml /tmp/csem_backup/
+          flutter create --platforms=android --org org.sphone --project-name csem_android .
+          cp -f /tmp/csem_backup/pubspec.yaml ./pubspec.yaml
+          cp -rf /tmp/csem_backup/lib/* ./lib/
+          mkdir -p android/app/src/main/res/xml
+          cp -f /tmp/csem_backup/device_filter.xml android/app/src/main/res/xml/device_filter.xml
+          flutter pub get
+
+      - name: Ensure AGP 8 namespace compatibility for older plugins (usb_serial)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import glob, re
+
+          # 1. Directly patch any pub-cache plugin missing AGP 8 namespace using its own manifest package
+          for p in glob.glob("/home/runner/.pub-cache/hosted/pub.dev/usb_serial-*/android/build.gradle"):
+              gp = Path(p)
+              mp = gp.parent / "src/main/AndroidManifest.xml"
+              pkg = None
+              if mp.exists():
+                  mtxt = mp.read_text()
+                  m = re.search(r'package="([^"]+)"', mtxt)
+                  if m:
+                      pkg = m.group(1)
+                      mtxt = re.sub(r'\s+package="[^"]*"', "", mtxt)
+                      mp.write_text(mtxt)
+              gtxt = gp.read_text()
+              if "namespace" not in gtxt and pkg:
+                  gtxt = re.sub(
+                      r"android\s*\{",
+                      f'android {{\n    namespace "{pkg}"',
+                      gtxt,
+                      count=1,
+                  )
+                  gp.write_text(gtxt)
+                  print(f"Patched {gp} with namespace={pkg}")
+
+          # 2. Also add Groovy fallback inside root android/build.gradle
+          root_gradle = Path("android/build.gradle")
+          if root_gradle.exists():
+              txt = root_gradle.read_text()
+              if "if (namespace == null)" not in txt:
+                  patch = """
+          subprojects {
+              afterEvaluate { project ->
+                  if (project.hasProperty('android')) {
+                      project.android {
+                          if (namespace == null) {
+                              namespace project.group.toString()
+                          }
+                      }
+                  }
+              }
+          }
+          """
+                  root_gradle.write_text(txt + "\n" + patch)
+          print("AGP 8 namespace check complete")
+          PY
+
+      - name: Configure USB-OTG device filter & app label
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          txt = manifest_path.read_text()
+
+          # Add USB host feature
+          if "android.hardware.usb.host" not in txt:
+              txt = txt.replace(
+                  "<application",
+                  '<uses-feature android:name="android.hardware.usb.host" android:required="false" />\n    <application',
+                  1,
+              )
+
+          # Update launcher label to CSEM
+          txt = re.sub(r'android:label="[^"]*"', 'android:label="CSEM"', txt, count=1)
+
+          # Attach USB_DEVICE_ATTACHED intent filter + device_filter.xml
+          if "USB_DEVICE_ATTACHED" not in txt:
+              usb_block = """
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/device_filter" />"""
+              txt = txt.replace("</activity>", usb_block + "\n        </activity>", 1)
+
+          manifest_path.write_text(txt)
+          print("AndroidManifest.xml patched")
+          PY
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build release APK (debug-signed for direct sideloading)
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../csem-android-mvp.apk
+          ls -lh ../csem-android-mvp.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: csem-android-mvp-apk
+          path: csem-android-mvp.apk
+
+      - name: Publish APK to GitHub Release (csem-mvp-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: csem-mvp-v0.1.0
+          name: CSEM Android Companion MVP (v0.1.0)
+          body: |
+            Wire-compatible Android companion APK for the **CSEM Off-Grid Encrypted LoRa Chat** system (Raspberry Pi CM5 + ESP32-S3 N8R8 + SX1278 Ra-02 @ 433 MHz).
+
+            ### How to Install & Pair
+            1. Download **`csem-android-mvp.apk`** below on your Android phone and install it (allow "Install unknown apps" if prompted).
+            2. Plug a **second ESP32-S3 N8R8 + Ra-02** (flashed with `csem_bridge/csem_bridge.ino`, 433 MHz antenna attached) into your phone via USB-OTG.
+            3. Tap the **shield icon** → paste the 64-hex-char pre-shared key from the CM5 (`cat ~/.csem_key`).
+            4. Verify the fingerprint matches **`F50E636C`** on both devices, then send your first encrypted LoRa text or WebP image!
+
+            *Built automatically via GitHub Actions.*
+          files: csem-android-mvp.apk
