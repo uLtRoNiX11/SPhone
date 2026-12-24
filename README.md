@@ -15,7 +15,7 @@
 ## Quick Links
 
 - **Full Technical Bring-Up & Troubleshooting Report (PDF):** [`CSEM_Integration_and_Bringup_Report.pdf`](./CSEM_Integration_and_Bringup_Report.pdf)
-- **Android Companion MVP APK (GitHub Releases):** [Releases → `csem-mvp-v0.2.0`](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.2.0) *(Wi-Fi Bridge + USB-OTG)*
+- **Android Companion MVP APK (GitHub Releases):** [Releases → `csem-mvp-v0.3.0`](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.3.0) *(BLE NUS + Wi-Fi Bridge + USB-OTG)*
 - **CI APK Build Workflow:** [`.github/workflows/build-android-apk.yml`](./.github/workflows/build-android-apk.yml)
 
 ---
@@ -24,12 +24,12 @@
 
 | Subsystem | Status | Details |
 | :--- | :--- | :--- |
-| **ESP32-S3 N8R8 3-Way Bridge** | **LIVE & Verified** | Flashed & hash-verified on `COM5`; bridges `UART1` (CM5) ↔ **Wi-Fi SoftAP `CSEM-LoRa-Bridge` (`192.168.4.1:4330`)** ↔ `SX1278` (433 MHz LoRa) with zero echo |
+| **ESP32-S3 N8R8 4-Way Bridge** | **LIVE / Flashing** | Bridges `UART1` (CM5) ↔ **Wi-Fi SoftAP `CSEM-LoRa-Bridge`** ↔ **BLE NUS `CSEM-LoRa-BLE`** ↔ `SX1278` (433 MHz LoRa, `default_8MB` 3MB app partition) |
 | **CM5 UART0 Hardware Link** | **LIVE & Verified** | RP1 UART0 enabled via `dtparam=uart0=on` (`/dev/ttyAMA0`, `root:dialout 0660`, IRQ 125); verified live encrypted `[LoRa TX]` packets |
 | **CM5 CLI Client (`csem_app.py`)** | **LIVE & Verified** | Stop-and-Wait ARQ, ChaCha20-Poly1305 AEAD, adaptive WebP compression, `/img`, `/ping`, `/status` |
 | **CM5 Touchscreen App (`csem_gui.py`)** | **LIVE on Phosh** | Dark, Signal-inspired GTK4 + Libadwaita app with SQLite offline history, inline WebP previews, tap-to-retry & app drawer icon |
-| **Android Companion MVP (`v0.2.0`)** | **APK Published** | Defaults to **Wi-Fi Bridge** (no USB-OTG or 2nd radio needed!) + USB-OTG toggle; built green via GitHub Actions (`21.7 MB`) |
-| **Two-Way CM5 ↔ Android Chat** | **LIVE & Verified!** | End-to-end **ChaCha20-Poly1305** encrypted bidirectional messaging & **`✓ ACK`** verified live between CM5 and Android via `CSEM-LoRa-Bridge` |
+| **Android Companion MVP (`v0.3.0`)** | **APK Published** | Tri-mode: **BLE NUS (`CSEM-LoRa-BLE`)** + **Wi-Fi Bridge** + **USB-OTG**; built green via GitHub Actions (`21.9 MB`, run `#51651138373`) |
+| **Two-Way CM5 ↔ Android Chat** | **LIVE & Verified!** | End-to-end **ChaCha20-Poly1305** encrypted bidirectional messaging & **`✓ ACK`** verified live between CM5 and Android |
 | **4G/5G HAT Coexistence** | **Preserved** | Waveshare SIM7600G-H (`/dev/ttyUSB1` GNSS, `ttyUSB2–3` modem) & 3-pin debug console (`/dev/ttyAMA10`) completely untouched |
 
 ---
@@ -252,17 +252,15 @@ SPhone/
 
 ---
 
-### 3. Install & Pair the Android Companion MVP (`v0.2.0`)
-1. Download **`csem-android-mvp.apk`** (`21.7 MB`) from [GitHub Releases (`csem-mvp-v0.2.0`)](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.2.0) and sideload it on your Android device.
-2. **Option A — Off-Grid Wi-Fi Bridge (Default, NO USB-OTG cable or 2nd radio needed):**
-   - Join your phone's Wi-Fi to the ESP32-S3's hotspot:
-     - **SSID:** `CSEM-LoRa-Bridge`
-     - **Password:** `csem-lora-433`
-     - **TCP Address:** `192.168.4.1:4330` (pre-filled in the app!)
-   - Open **CSEM** → tap the **shield icon** → paste the 64-hex key from the CM5 (`cat ~/.csem_key`) → verify fingerprint **`F50E636C`**.
-   - Tap **Connect Wi-Fi Bridge** — every message is relayed end-to-end encrypted to **both** the CM5 (`✓ ACK`) **and** 433 MHz LoRa!
-3. **Option B — Wired USB-OTG Mode (When using a 2nd ESP32-S3 + Ra-02):**
-   - Flip the segmented toggle inside the shield menu from **Wi-Fi Bridge** to **USB-OTG** and plug in the second ESP32-S3 bridge (`device_filter.xml` auto-matches `CP2102N`, `CH34x`, and native ESP32-S3 USB).
+### 3. Install & Pair the Android Companion MVP (`v0.3.0`)
+1. Download **`csem-android-mvp.apk`** (`21.9 MB`) from [GitHub Releases (`csem-mvp-v0.3.0`)](https://github.com/uLtRoNiX11/SPhone/releases/tag/csem-mvp-v0.3.0) and sideload it on your Android device.
+2. Open **CSEM** → tap the **shield icon** → paste the 64-hex key from the CM5 (`cat ~/.csem_key`) → verify fingerprint **`F50E636C`**.
+3. Pick any of the 3 built-in link modes:
+   - **BLE (`CSEM-LoRa-BLE`) — Low-power pocket hop (~10–50m):** Turn on Bluetooth → tap **Scan & Connect BLE**. Uses Nordic UART Service (MTU up to `247 B`). Keeps your phone's Wi-Fi free!
+   - **Wi-Fi Bridge (`CSEM-LoRa-Bridge`, pass `csem-lora-433`, `192.168.4.1:4330`):** Higher speed (~30–100m), ideal for WebP images.
+   - **USB-OTG:** Wired fallback for a direct ESP32-S3 connection (`device_filter.xml` auto-matches `CP2102N`, `CH34x`, and native ESP32-S3 USB).
+
+> **Range Architecture (Kilometers):** BLE and Wi-Fi only link your phone to your nearby pocket ESP32-S3 bridge. **Kilometer-scale distance (1–5+ km at SF7, 5–15 km at SF10–SF12)** is carried by the **433 MHz SX1278 LoRa radio** between two ESP32-S3 + Ra-02 nodes!
 
 *(To build locally instead of GitHub Actions, see [`csem_android/README.md`](./csem_android/README.md).)*
 
